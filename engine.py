@@ -1399,7 +1399,9 @@ class MuseEngine:
             refusal_source = cur_txt if cur_cnt > base_agent_cnt else (
                 tail if seen_stop and not has_stop and elapsed > 20.0 else "")
             refusal = self._media_refusal_text(refusal_source, expect)
-            if refusal and not has_stop and len(atts) <= base_att_cnt:
+            # A video refusal may arrive alongside a still image. The image is not
+            # the requested video and must not hide an explicit region denial.
+            if refusal and not has_stop and (expect != "video" or not matching_atts):
                 if refusal == refusal_last:
                     refusal_stable += 1
                 else:
@@ -1502,6 +1504,10 @@ class MuseEngine:
         if not text:
             return ""
         patterns = [
+            r"\bvideo generation\b[^\n]{0,120}(?:isn['’]t\s+available|is not\s+available|not\s+available|unavailable)"
+            r"[^\n]{0,120}\b(?:country|region)\b",
+            r"\b(?:country|region)\b[^\n]{0,120}\b(?:does not support|not supported|unavailable)\b"
+            r"[^\n]{0,120}\bvideo generation\b",
             r"^(?:没生成成|视频没生成成功|视频未生成成功|视频生成失败)[^\n]{0,240}"
             r"(?:国家|地区|country|region)[^\n]{0,160}(?:不支持|不可用|无法|not available|unavailable|not supported)",
             r"^(?:could not|couldn't|cannot|can't|unable to)[^\n]{0,120}video[^\n]{0,160}"
