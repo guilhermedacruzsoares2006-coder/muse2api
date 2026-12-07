@@ -224,7 +224,10 @@ class Store:
 
     # ---------- 账号 ----------
     def add_account(self, cookies: dict, label: str = "",
-                    cookies_exp: dict | None = None) -> dict:
+                    cookies_exp: dict | None = None,
+                    proxy: dict | None = None,
+                    ok: bool | None = None,
+                    note: str = "") -> dict:
         with _LOCK:
             aid = uuid.uuid4().hex[:12]
             exp = {k: int(v) for k, v in (cookies_exp or {}).items()
@@ -235,7 +238,9 @@ class Store:
                    "expiry_anchor": None,
                    "enabled": True, "created_at": now,
                    "last_used": None, "last_keepalive": None, "use_count": 0,
-                   "ok": None, "note": "", "synced_at": None}
+                   "ok": ok, "note": note, "synced_at": None}
+            if proxy is not None:
+                acc["proxy"] = dict(proxy)
             self.accounts.append(acc)
             _write(self.cfg.accounts_file, self.accounts)
             return acc

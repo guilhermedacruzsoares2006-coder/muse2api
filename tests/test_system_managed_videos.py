@@ -349,16 +349,19 @@ def test_account_status_counts_only_completed_managed_videos_in_last_24h():
 
 
 def test_short_lived_connect_ticket_imports_one_session_once():
-    expired = app.issue_account_connect_ticket()["ticket"]
+    proxy = app.AccountProxy(server="http://proxy.example:8080")
+    with patch.object(app, "_start_connect_proxy_relay"), patch.object(app, "_release_connect_proxy_relay"):
+        expired = app.issue_account_connect_ticket(app.ConnectTicketRequest(proxy=proxy))["ticket"]
     app.CONNECT_TICKETS[expired]["expires_at"] = app.time.time() - 1
-    issued = app.issue_account_connect_ticket()
+    with patch.object(app, "_start_connect_proxy_relay"), patch.object(app, "_release_connect_proxy_relay"):
+        issued = app.issue_account_connect_ticket(app.ConnectTicketRequest(proxy=proxy))
     ticket = issued["ticket"]
     assert issued["expires_in"] == app.CONNECT_TICKET_TTL_S
     assert expired not in app.CONNECT_TICKETS
     multi = app.AccountRequest(cookies={"hatch_sess": "session-from-browser"}, batch="many accounts")
     request = app.AccountRequest(label="Studio test", cookies={"hatch_sess": "session-from-browser"})
-    async def verified(_aid, _=True): return {"ok": True}
-    with patch.object(app, "test_account", verified):
+    checked = {"status": "assigned", "cookies": request.cookies, "cookies_exp": {}}
+    with patch.object(app.MuseEngine, "renew_session_http", return_value=checked):
         try:
             asyncio.run(app.add_account_with_connect_ticket(multi, ticket))
         except app.HTTPException as exc:
@@ -366,19 +369,133 @@ def test_short_lived_connect_ticket_imports_one_session_once():
         else:
             raise AssertionError("one-account ticket accepted a batch")
         imported = asyncio.run(app.add_account_with_connect_ticket(request, ticket))
-        try:
-            asyncio.run(app.add_account_with_connect_ticket(request, ticket))
-        except app.HTTPException as exc:
-            assert exc.status_code == 401
-        else:
-            raise AssertionError("connect ticket was reusable")
+        retried = asyncio.run(app.add_account_with_connect_ticket(request, ticket))
     account = imported["added"][0]
     try:
         assert account["label"] == "Studio test"
         assert imported["essential_missing"] == []
         assert imported["session_verified"] is True
+        assert retried == imported
     finally:
         app.store.delete_account(account["id"])
+
+
+def test_new_connect_ticket_keeps_proxy_in_memory_and_never_saves_unverified_session():
+    proxy = {"server": "socks5h://proxy.example:1080", "username": "proxy-user",
+             "password": "proxy-password"}
+    with patch.object(app, "_start_connect_proxy_relay"), patch.object(app, "_release_connect_proxy_relay"):
+        issued = app.issue_account_connect_ticket(
+            app.ConnectTicketRequest(proxy=app.AccountProxy(**proxy)))
+    record = app.CONNECT_TICKETS[issued["ticket"]]
+    assert record["proxy"] == proxy
+    assert "proxy-password" not in repr(issued)
+
+    before = len(app.store.accounts)
+    request = app.AccountRequest(cookies={name: "test-cookie" for name in app.ESSENTIAL_COOKIES})
+    with patch.object(app.MuseEngine, "renew_session_http", side_effect=app.MuseAuthError("invalid session")):
+        try:
+            asyncio.run(app.add_account_with_connect_ticket(request, issued["ticket"]))
+        except app.HTTPException as exc:
+            assert exc.status_code == 401
+        else:
+            raise AssertionError("an unverified session was accepted")
+    assert len(app.store.accounts) == before
+    assert app.CONNECT_TICKETS[issued["ticket"]]["processing"] is False
+
+
+def test_connect_ticket_returns_only_local_relay_and_binds_the_selected_proxy():
+    proxy = {"server": "http://proxy.example:8080", "username": "proxy-user",
+             "password": "proxy-password"}
+    with patch.object(app, "_start_connect_proxy_relay") as start_relay:
+        issued = app.issue_account_connect_ticket(
+            app.ConnectTicketRequest(proxy=app.AccountProxy(**proxy)))
+
+    start_relay.assert_called_once_with(issued["ticket"], proxy)
+    assert issued["proxy_url"] == "http://127.0.0.1:18611"
+    assert "proxy-password" not in repr(issued)
+    assert app.CONNECT_TICKETS[issued["ticket"]]["proxy"] == proxy
+
+
+def test_proxy_test_failure_never_falls_back_to_direct_or_returns_exception(monkeypatch):
+    def fail_with_secret(_proxy):
+        raise OSError("proxy-password leaked by upstream")
+
+    monkeypatch.setattr(app, "request_proxy_context", fail_with_secret)
+    with patch("requests.Session", side_effect=AssertionError("a direct session was created")) as session:
+        result = app.test_new_account_proxy(app.ProxyTestRequest(proxy=app.AccountProxy(
+            server="http://proxy.example:8080", password="proxy-password")))
+
+    session.assert_not_called()
+    assert result["ok"] is False
+    assert "proxy-password" not in repr(result)
+    assert "upstream" not in repr(result)
+
+
+def test_proxy_reachability_streams_and_closes_response_without_reading_page(monkeypatch):
+    from contextlib import nullcontext
+
+    class Response:
+        status_code = 200
+        closed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            self.closed = True
+
+    class Session:
+        trust_env = True
+
+        def __init__(self):
+            self.response = Response()
+            self.kwargs = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def get(self, url, **kwargs):
+            self.url = url
+            self.kwargs = kwargs
+            return self.response
+
+    monkeypatch.setattr(app, "request_proxy_context",
+                        lambda _proxy: nullcontext({"proxies": {"https": "http://127.0.0.1:9999"}}))
+    session = Session()
+    with patch("requests.Session", return_value=session):
+        result = app._test_proxy_reachability({"server": "http://proxy.example:8080"})
+
+    assert result["ok"] is True
+    assert session.trust_env is False
+    assert session.url == "https://muse.ai/"
+    assert session.kwargs["stream"] is True
+    assert session.kwargs["allow_redirects"] is False
+    assert session.response.closed is True
+
+
+def test_new_connect_ticket_reuses_success_result_without_duplicate_account():
+    proxy = {"server": "http://proxy.example:8080", "username": "", "password": ""}
+    with patch.object(app, "_start_connect_proxy_relay"), patch.object(app, "_release_connect_proxy_relay"):
+        issued = app.issue_account_connect_ticket(
+            app.ConnectTicketRequest(proxy=app.AccountProxy(**proxy)))
+    request = app.AccountRequest(label="Proxy account", cookies={
+        name: "test-cookie" for name in app.ESSENTIAL_COOKIES})
+    validation = {"status": "assigned", "cookies": request.cookies, "cookies_exp": {}}
+    before = len(app.store.accounts)
+    with patch.object(app.MuseEngine, "renew_session_http", return_value=validation) as verify, \
+            patch.object(app.store, "update_account") as update_account:
+        imported = asyncio.run(app.add_account_with_connect_ticket(request, issued["ticket"]))
+        retried = asyncio.run(app.add_account_with_connect_ticket(request, issued["ticket"]))
+    assert imported == retried
+    assert len(app.store.accounts) == before + 1
+    account = app.store.get_account(imported["added"][0]["id"])
+    assert account["proxy"] == proxy
+    verify.assert_called_once()
+    update_account.assert_not_called()
+    app.store.delete_account(account["id"])
 
 
 def test_relogin_ticket_replaces_existing_session_without_adding_account():

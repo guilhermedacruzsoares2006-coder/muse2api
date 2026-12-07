@@ -59,7 +59,7 @@ from engine import (ESSENTIAL_COOKIES, MAX_REFERENCE_IMAGE_BYTES,
 from engine import MuseProxyError, MuseServiceBusyError, MuseSessionUnavailable
 from store import Store, account_expiry, min_expiry
 from generation_timing import QueuePolicy, QueueSettings, TaskTiming
-from proxy import normalize_server, request_proxy_context, split_proxy_url
+from proxy import HTTPProxyRelay, normalize_server, request_proxy_context, split_proxy_url
 from thumbnails import (VIDEO_FORMATS, ThumbnailUnavailable, clear_thumbnail,
                         source_version, video_thumbnail)
 
@@ -248,6 +248,9 @@ CONNECT_TICKET_LOCK = threading.Lock()
 ENV_PERSIST_LOCK = threading.Lock()
 CONNECT_TICKETS: dict[str, dict] = {}
 CONNECT_TICKET_TTL_S = 600
+CONNECT_PROXY_RELAY: HTTPProxyRelay | None = None
+CONNECT_PROXY_RELAY_TICKET: str | None = None
+CONNECT_PROXY_RELAY_LOCK = threading.Lock()
 QUEUE_POLICY = QueuePolicy(os.path.join(CFG.data_dir, "generation-queue.json"))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -715,6 +718,14 @@ class AccountPatch(BaseModel):
 
 class ProxyTestRequest(BaseModel):
     proxy: AccountProxy
+
+
+class ConnectTicketRequest(BaseModel):
+    proxy: AccountProxy | None = None
+
+
+class CancelConnectTicketRequest(BaseModel):
+    ticket: str
 
 
 # ------------------------- 提示词构造 -------------------------
@@ -2311,13 +2322,89 @@ def add_account(req: AccountRequest, _=Depends(auth)):
                         if missing else "")}
 
 
+@app.post("/admin/proxy/test")
+def test_new_account_proxy(req: ProxyTestRequest, _=Depends(auth)):
+    """Test proxy reachability before an account exists; never fall back to direct access."""
+    return _test_proxy_reachability(req.proxy.configuration())
+
+
+def _test_proxy_reachability(proxy: dict) -> dict:
+    import requests
+    try:
+        with request_proxy_context(proxy) as proxy_options, requests.Session() as session:
+            session.trust_env = False
+            with session.get("https://muse.ai/", timeout=(5, 15), stream=True,
+                             allow_redirects=False, **proxy_options) as response:
+                status_code = response.status_code
+        if status_code == 407:
+            return {"ok": False, "proxy_reachable": False,
+                    "message": "Proxy authentication was rejected. Check the username and password."}
+        if status_code < 200 or status_code >= 400:
+            return {"ok": False, "proxy_reachable": False,
+                    "message": "The proxy connected, but Muse did not respond as expected."}
+        return {"ok": True, "proxy_reachable": True,
+                "message": "Proxy connected to Muse. Login will be checked after connection."}
+    except Exception:  # noqa: BLE001
+        # Exceptions can contain credential-bearing proxy URLs.
+        return {"ok": False, "proxy_reachable": False,
+                "message": "Could not connect through the proxy. Check its address and authentication."}
+
+
 @app.post("/admin/connect-tickets")
-def issue_account_connect_ticket(_=Depends(auth)):
-    """Issue a short-lived, one-account import token for the authenticated Studio bridge."""
-    return _new_account_connect_ticket()
+def issue_account_connect_ticket(req: ConnectTicketRequest | None = None, _=Depends(auth)):
+    """Issue a one-use session ticket and bind its proxy without persisting an account."""
+    proxy = req.proxy.configuration() if req and req.proxy else None
+    ticket = _new_account_connect_ticket(proxy=proxy)
+    if not proxy:
+        return ticket
+    try:
+        _start_connect_proxy_relay(ticket["ticket"], proxy)
+    except OSError:
+        with CONNECT_TICKET_LOCK:
+            CONNECT_TICKETS.pop(ticket["ticket"], None)
+        raise HTTPException(503, "The isolated login proxy could not be started.") from None
+    return {**ticket, "proxy_url": "http://127.0.0.1:18611"}
 
 
-def _new_account_connect_ticket(account_id: str | None = None) -> dict:
+@app.post("/admin/accounts/{aid}/connect-tickets")
+def issue_new_ticket_using_saved_proxy(aid: str, _=Depends(auth)):
+    account = store.get_account(aid)
+    if not account:
+        raise HTTPException(404, "Account not found.")
+    proxy = account.get("proxy")
+    if not proxy:
+        raise HTTPException(400, "This account has no saved proxy.")
+    ticket = _new_account_connect_ticket(proxy=proxy)
+    try:
+        _start_connect_proxy_relay(ticket["ticket"], proxy)
+    except OSError:
+        with CONNECT_TICKET_LOCK:
+            CONNECT_TICKETS.pop(ticket["ticket"], None)
+        raise HTTPException(503, "The isolated login proxy could not be started.") from None
+    return {**ticket, "proxy_url": "http://127.0.0.1:18611"}
+
+
+@app.post("/admin/accounts/{aid}/proxy/test-new")
+def test_existing_account_proxy_for_new(aid: str, _=Depends(auth)):
+    account = store.get_account(aid)
+    if not account:
+        raise HTTPException(404, "Account not found.")
+    proxy = account.get("proxy")
+    if not proxy:
+        raise HTTPException(400, "This account has no saved proxy.")
+    return _test_proxy_reachability(proxy)
+
+
+@app.post("/admin/connect-tickets/cancel")
+def cancel_account_connect_ticket(req: CancelConnectTicketRequest, _=Depends(auth)):
+    with CONNECT_TICKET_LOCK:
+        existed = CONNECT_TICKETS.pop(req.ticket, None) is not None
+    _release_connect_proxy_relay(req.ticket)
+    return {"cancelled": existed}
+
+
+def _new_account_connect_ticket(account_id: str | None = None,
+                                proxy: dict | None = None) -> dict:
     now = time.time()
     ticket = secrets.token_urlsafe(32)
     with CONNECT_TICKET_LOCK:
@@ -2325,8 +2412,48 @@ def _new_account_connect_ticket(account_id: str | None = None) -> dict:
             if expires.get("expires_at", 0) <= now:
                 CONNECT_TICKETS.pop(old, None)
         CONNECT_TICKETS[ticket] = {"expires_at": now + CONNECT_TICKET_TTL_S,
-                                   "account_id": account_id}
+                                   "account_id": account_id, "proxy": copy.deepcopy(proxy),
+                                   "processing": False}
+    timer = threading.Timer(CONNECT_TICKET_TTL_S, _expire_connect_ticket, args=(ticket,))
+    timer.daemon = True
+    timer.start()
     return {"ticket": ticket, "expires_in": CONNECT_TICKET_TTL_S}
+
+
+def _expire_connect_ticket(ticket: str) -> None:
+    with CONNECT_TICKET_LOCK:
+        record = CONNECT_TICKETS.get(ticket)
+        if not record or record["expires_at"] > time.time():
+            return
+        if record.get("processing"):
+            timer = threading.Timer(5, _expire_connect_ticket, args=(ticket,))
+            timer.daemon = True
+            timer.start()
+            return
+        CONNECT_TICKETS.pop(ticket, None)
+    _release_connect_proxy_relay(ticket)
+
+
+def _start_connect_proxy_relay(ticket: str, proxy: dict) -> None:
+    global CONNECT_PROXY_RELAY, CONNECT_PROXY_RELAY_TICKET
+    with CONNECT_PROXY_RELAY_LOCK:
+        if CONNECT_PROXY_RELAY is not None:
+            if CONNECT_PROXY_RELAY_TICKET == ticket:
+                return
+            raise OSError("another account connection is active")
+        CONNECT_PROXY_RELAY = HTTPProxyRelay(proxy, bind_host="0.0.0.0", port=18611)
+        CONNECT_PROXY_RELAY_TICKET = ticket
+
+
+def _release_connect_proxy_relay(ticket: str) -> None:
+    global CONNECT_PROXY_RELAY, CONNECT_PROXY_RELAY_TICKET
+    with CONNECT_PROXY_RELAY_LOCK:
+        if CONNECT_PROXY_RELAY_TICKET != ticket:
+            return
+        relay, CONNECT_PROXY_RELAY = CONNECT_PROXY_RELAY, None
+        CONNECT_PROXY_RELAY_TICKET = None
+    if relay is not None:
+        relay.close()
 
 
 @app.post("/admin/accounts/{aid}/connect-ticket")
@@ -2355,33 +2482,80 @@ async def add_account_with_connect_ticket(req: AccountRequest,
     if not set(ESSENTIAL_COOKIES).issubset(req.cookies):
         raise HTTPException(400, "browser session is missing required Muse cookies")
     now = time.time()
+    proxy = None
     with CONNECT_TICKET_LOCK:
         record = CONNECT_TICKETS.get(connect_ticket)
         if not record or record["expires_at"] <= now:
             CONNECT_TICKETS.pop(connect_ticket, None)
-            raise HTTPException(401, "connection ticket is missing, expired, or already used")
-        account_id = record.get("account_id")
-        if account_id:
-            with ACCOUNT_POOL.cond:
-                if account_id in ACCOUNT_POOL.busy_accounts:
-                    raise HTTPException(409, "账号正在使用，请稍后重试")
-                if not store.get_account(account_id):
-                    CONNECT_TICKETS.pop(connect_ticket, None)
-                    raise HTTPException(404, "账号不存在")
-                CONNECT_TICKETS.pop(connect_ticket, None)
-                account = store.update_account(
-                    account_id, cookies=req.cookies, ok=None, note="session updated",
-                    expiry_anchor=int(now), cookies_exp=req.expires)
+            expired = True
         else:
-            CONNECT_TICKETS.pop(connect_ticket, None)
-            account = store.add_account(req.cookies, req.label, cookies_exp=req.expires)
-    validation = await test_account(account["id"], _=True)
-    valid = isinstance(validation, dict) and bool(validation.get("ok"))
-    return {"added": [{"id": account["id"], "label": account["label"],
-                       "cookie_count": len(req.cookies), "expires_at": account.get("expires_at")}],
-            "count": 1, "essential_missing": [],
-            "warning": "" if valid else "Sessão recebida, mas o Muse ainda não confirmou o login. Confira a conta na tela de contas.",
-            "relogin": bool(account_id), "session_verified": valid}
+            expired = False
+            if record.get("result") is not None:
+                return record["result"]
+            if record.get("processing"):
+                raise HTTPException(409, "account connection is already being checked")
+            record["processing"] = True
+            proxy = copy.deepcopy(record.get("proxy"))
+            account_id = record.get("account_id")
+            if not account_id:
+                account = None
+            else:
+                with ACCOUNT_POOL.cond:
+                    if account_id in ACCOUNT_POOL.busy_accounts:
+                        record["processing"] = False
+                        raise HTTPException(409, "账号正在使用，请稍后重试")
+                    if not store.get_account(account_id):
+                        CONNECT_TICKETS.pop(connect_ticket, None)
+                        record["processing"] = False
+                        raise HTTPException(404, "账号不存在")
+                    CONNECT_TICKETS.pop(connect_ticket, None)
+                    account = store.update_account(
+                        account_id, cookies=req.cookies, ok=None, note="session updated",
+                        expiry_anchor=int(now), cookies_exp=req.expires)
+    if expired:
+        _release_connect_proxy_relay(connect_ticket)
+        raise HTTPException(401, "connection ticket is missing, expired, or already used")
+    if account_id:
+        validation = await test_account(account["id"], _=True)
+        valid = isinstance(validation, dict) and bool(validation.get("ok"))
+        return {"added": [{"id": account["id"], "label": account["label"],
+                           "cookie_count": len(req.cookies), "expires_at": account.get("expires_at")}],
+                "count": 1, "essential_missing": [],
+                "warning": "" if valid else "Sessão recebida, mas o Muse ainda não confirmou o login. Confira a conta na tela de contas.",
+                "relogin": True, "session_verified": valid}
+
+    if not proxy:
+        raise HTTPException(400, "A conexão nova precisa de uma proxy testada.")
+    try:
+        checked = await asyncio.to_thread(
+            MuseEngine.renew_session_http, req.cookies, req.expires,
+            wake_vm=False, proxy=proxy)
+    except MuseAuthError:
+        with CONNECT_TICKET_LOCK:
+            if connect_ticket in CONNECT_TICKETS:
+                CONNECT_TICKETS[connect_ticket]["processing"] = False
+        raise HTTPException(401, "O Muse não confirmou este login. Entre novamente e tente conectar de novo.") from None
+    except (MuseProxyError, MuseGenerationError, ValueError, OSError):
+        with CONNECT_TICKET_LOCK:
+            if connect_ticket in CONNECT_TICKETS:
+                CONNECT_TICKETS[connect_ticket]["processing"] = False
+        raise HTTPException(502, "Não foi possível confirmar a sessão pelo proxy. A conta não foi salva; teste o proxy e tente novamente.") from None
+
+    account = store.add_account(checked.get("cookies") or req.cookies, req.label,
+                                cookies_exp=checked.get("cookies_exp") or req.expires,
+                                proxy=proxy, ok=True,
+                                note="session verified through selected proxy")
+    result = {"added": [{"id": account["id"], "label": account["label"],
+                         "cookie_count": len(req.cookies), "expires_at": account.get("expires_at")}],
+              "count": 1, "essential_missing": [], "warning": "",
+              "relogin": False, "session_verified": True}
+    with CONNECT_TICKET_LOCK:
+        current = CONNECT_TICKETS.get(connect_ticket)
+        if current is not None:
+            current["processing"] = False
+            current["result"] = result
+    _release_connect_proxy_relay(connect_ticket)
+    return result
 
 
 # One short-lived receipt per account; credentials are represented only by a hash.

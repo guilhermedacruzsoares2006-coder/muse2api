@@ -9,6 +9,8 @@ services:
     restart: always
     ports:
       - "18610:18610"
+      # Host Chrome uses this loopback-only relay for the isolated login profile.
+      - "127.0.0.1:18611:18611"
     environment:
       # 管理与 API 鉴权 Key（从 .env 或宿主环境读取，留空则自动生成）
       - MUSE2API_KEY=${MUSE2API_KEY:-}

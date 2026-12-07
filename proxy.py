@@ -163,7 +163,7 @@ class _RelayHandler(socketserver.BaseRequestHandler):
 
 class HTTPProxyRelay:
     """Forward Chrome's requests to one authenticated HTTP proxy, never direct."""
-    def __init__(self, proxy: dict):
+    def __init__(self, proxy: dict, *, bind_host: str = "127.0.0.1", port: int = 0):
         parsed = urlsplit(normalize_server(proxy["server"]))
         self.address = (parsed.hostname, parsed.port)
         self.scheme = parsed.scheme
@@ -178,7 +178,7 @@ class HTTPProxyRelay:
         self.closed = False
         self._sockets = set()
         self._lock = threading.Lock()
-        self.server = _RelayServer(("127.0.0.1", 0), _RelayHandler)
+        self.server = _RelayServer((bind_host, port), _RelayHandler)
         self.server.relay = self
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         self.thread = threading.Thread(target=self.server.serve_forever,
