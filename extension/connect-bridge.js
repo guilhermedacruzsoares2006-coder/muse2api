@@ -7,6 +7,7 @@ window.addEventListener('message', (event) => {
     ticket: message.ticket,
     base: message.base,
     expires_in: message.expires_in,
+    connection_id: message.connection_id,
   }, (response) => {
     window.postMessage({
       type: 'KOMBI_MUSE_CONNECT_ACK',

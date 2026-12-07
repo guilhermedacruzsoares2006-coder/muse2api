@@ -389,7 +389,18 @@ async function run() {
 
     const a = (data.added && data.added[0]) || {};
     if (pending) {
-      await chrome.storage.local.remove('muse2api_pending_connect');
+      const onboarding = (await chrome.storage.local.get('muse2api_onboarding_connection_id'))
+        .muse2api_onboarding_connection_id;
+      if (onboarding && /^[a-f0-9]{32}$/.test(onboarding) && data.session_verified === true) {
+        try {
+          await fetch('http://127.0.0.1:8787/api/muse/onboarding/concluida', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ connection_id: onboarding }),
+            credentials: 'omit', redirect: 'error',
+          });
+        } catch (_) { /* a conta foi salva; a tela informa se a limpeza local precisar ser repetida */ }
+      }
+      await chrome.storage.local.remove(['muse2api_pending_connect', 'muse2api_onboarding_connection_id']);
       pendingConnect = null;
     }
     await saveCfg({ clearKey: Boolean(pending) });
