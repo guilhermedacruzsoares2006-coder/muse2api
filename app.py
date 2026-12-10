@@ -2526,13 +2526,16 @@ async def add_account_with_connect_ticket(req: AccountRequest,
         _release_connect_proxy_relay(connect_ticket)
         raise HTTPException(401, "connection ticket is missing, expired, or already used")
     if account_id:
-        validation = await test_account(account["id"], _=True)
-        valid = isinstance(validation, dict) and bool(validation.get("ok"))
-        return {"added": [{"id": account["id"], "label": account["label"],
-                           "cookie_count": len(req.cookies), "expires_at": account.get("expires_at")}],
-                "count": 1, "essential_missing": [],
-                "warning": "" if valid else "Sessão recebida, mas o Muse ainda não confirmou o login. Confira a conta na tela de contas.",
-                "relogin": True, "session_verified": valid}
+        try:
+            validation = await test_account(account["id"], _=True)
+            valid = isinstance(validation, dict) and bool(validation.get("ok"))
+            return {"added": [{"id": account["id"], "label": account["label"],
+                               "cookie_count": len(req.cookies), "expires_at": account.get("expires_at")}],
+                    "count": 1, "essential_missing": [],
+                    "warning": "" if valid else "Sessão recebida, mas o Muse ainda não confirmou o login. Confira a conta na tela de contas.",
+                    "relogin": True, "session_verified": valid}
+        finally:
+            _release_connect_proxy_relay(connect_ticket)
 
     if not proxy:
         raise HTTPException(400, "A conexão nova precisa de uma proxy testada.")
