@@ -39,23 +39,30 @@ def test_keepalive_only_runs_when_due():
         def list_accounts(self):
             return [
                 {"id": "fresh", "label": "fresh", "enabled": True,
-                 "expires_at": now + 72 * 3600, "last_keepalive": now - 900, "ok": True},
+                 "expires_at": now + 72 * 3600, "last_keepalive": now - 900, "ok": True,
+                 "quota": {"found": True, "checked_at": now - 900}},
                 {"id": "due", "label": "due", "enabled": True,
-                 "expires_at": now + 24 * 3600, "last_keepalive": now - 7 * 3600, "ok": True},
+                 "expires_at": now + 24 * 3600, "last_keepalive": now - 7 * 3600, "ok": True,
+                 "quota": {"found": True, "checked_at": now - 900}},
+                {"id": "stale-quota", "label": "stale-quota", "enabled": True,
+                 "expires_at": now + 72 * 3600, "last_keepalive": now - 900, "ok": True,
+                 "quota": {"found": True, "checked_at": now - 7 * 3600}},
+                {"id": "missing-quota", "label": "missing-quota", "enabled": True,
+                 "expires_at": now + 72 * 3600, "last_keepalive": now - 900, "ok": True},
             ]
     app.store = FakeStore()
     app.CFG = SimpleNamespace(keepalive_disabled_accounts=False)
     called = []
     def fake_probe(aid, check_quota=False):
-        called.append(aid)
+        called.append((aid, check_quota))
         return {"id": aid, "ok": True}
     try:
         with patch.object(app, "_probe_account_sync", side_effect=fake_probe), \
              patch.object(app.asyncio, "sleep", return_value=None), \
              patch.object(app.time, "time", return_value=now):
             result = asyncio.run(app.run_keepalive_all())
-        assert called == ["due"]
-        assert result["refreshed_count"] == 1
+        assert called == [("due", False), ("stale-quota", True), ("missing-quota", True)]
+        assert result["refreshed_count"] == 3
         assert result["skipped_count"] == 1
     finally:
         app.store, app.CFG = original_store, original_cfg
