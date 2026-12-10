@@ -1084,6 +1084,7 @@ class MuseEngine:
         "  }"
         "}"
         "document.querySelectorAll('[data-testid^=\"hatch-chat-attachment-presentation-\"]').forEach(function(a){ addEl(a, a.getAttribute('data-testid')); });"
+        "document.querySelectorAll('[data-hatch-media-lightbox] video').forEach(function(v){ addEl(v, 'video-lightbox'); });"
         "document.querySelectorAll('div[class*=\"hatch-agent-bubble-bg\"] img, div[class*=\"hatch-agent-bubble-bg\"] video').forEach(function(m){"
         "  var s = m.currentSrc || m.src || '';"
         "  if(s && !s.includes('avatar') && !s.includes('emoji')) addEl(m.parentElement || m, 'agent-media');"
@@ -1285,12 +1286,33 @@ class MuseEngine:
         last_activity = t_start
         progress_sent = 0
         resent = False
+        opened_cover_src = ""
         while time.time() < deadline:
             if stop_event is not None and stop_event.is_set():
                 raise MuseGenerationError("客户端已断开连接，终止生成任务")
             time.sleep(0.6)
             self._scroll_bottom()
             atts = self.attachments()
+            if expect == "video" and not any(a.get("vSrc") for a in atts):
+                # Muse now renders a completed MP4 as a poster-only card. The
+                # actual <video> is mounted only after opening its lightbox.
+                covers = [a for a in atts if "video" in (a.get("tid") or "").lower()
+                          and a.get("src") and not a.get("hasVideo")
+                          and a["src"] not in baseline_sources]
+                if covers and covers[-1]["src"] != opened_cover_src:
+                    cover_src = covers[-1]["src"]
+                    try:
+                        clicked = self.page.js(
+                            "(function(src){var card=[...document.querySelectorAll("
+                            "'[data-testid=\"hatch-chat-attachment-presentation-video\"] [data-hatch-video-wrapper]')].find(function(el){"
+                            "return el.getAttribute('data-hatch-video-poster')===src;});"
+                            "if(!card||document.querySelector('[data-hatch-media-lightbox]'))return false;"
+                            "card.click();return true;})(" + json.dumps(cover_src) + ")")
+                        if clicked:
+                            opened_cover_src = cover_src
+                            atts = self.attachments()
+                    except Exception:  # noqa: BLE001
+                        pass
             # 严格按期望类型挑选附件，绝不接受跨模态兜底（如将视频请求降级为图片封面）
             matching_atts = []
             for a in atts:
