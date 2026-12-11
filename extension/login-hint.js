@@ -15,13 +15,17 @@
     const value = String(input.value || '').trim();
     if (!value || value.length > 80) return '';
     if (EMAIL.test(value)) return value;
-    if (PHONE.test(value) && value.replace(/\D/g, '').length >= 8) return value;
+    // A phone only counts in the sign-in field itself: a confirmation code typed later is
+    // digits too (an 8-digit code once replaced the e-mail that had been typed).
+    const signInField = type === 'tel' || /username|tel/i.test(String(input.autocomplete || ''));
+    if (signInField && PHONE.test(value) && value.replace(/\D/g, '').length >= 10) return value;
     return '';
   }
 
   function remember(event) {
     const value = identifier(event.target);
     if (!value || value === last) return;
+    if (EMAIL.test(last) && !EMAIL.test(value)) return;  // an e-mail is never replaced by a number
     last = value;
     try { chrome.storage.local.set({ [KEY]: { value, at: Date.now() } }); } catch { /* storage unavailable */ }
   }

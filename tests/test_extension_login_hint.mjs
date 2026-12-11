@@ -15,12 +15,15 @@ vm.runInContext(source, vm.createContext({
 }));
 const type = (input) => handlers.input({ target: { tagName: 'INPUT', type: 'text', autocomplete: '', name: '', ...input } });
 
-type({ value: 'someone@example.com' });
-assert.equal(stored.at(-1).muse2api_login_hint.value, 'someone@example.com');
-type({ type: 'tel', value: '+55 (21) 99999-0000' });
+type({ autocomplete: 'username webauthn', value: '+55 (21) 99999-0000' });   // the sign-in field takes a phone
 assert.equal(stored.at(-1).muse2api_login_hint.value, '+55 (21) 99999-0000');
+type({ autocomplete: 'username webauthn', value: 'someone@example.com' });
+assert.equal(stored.at(-1).muse2api_login_hint.value, 'someone@example.com');
 
 const before = stored.length;
+type({ value: '12345678' });                                     // a confirmation code is not a phone
+type({ autocomplete: 'one-time-code', value: '1234567890' });
+type({ type: 'tel', value: '+55 (21) 98888-0000' });             // an e-mail is never replaced by a number
 type({ type: 'password', value: 'secret@example.com' });          // a password field is never read
 type({ autocomplete: 'current-password', value: 'other@example.com' });
 type({ name: 'password', value: 'third@example.com' });
