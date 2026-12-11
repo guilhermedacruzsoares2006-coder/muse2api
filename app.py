@@ -3109,9 +3109,15 @@ async def run_keepalive_all(force: bool = False) -> dict:
                 label = a.get("label", aid)
                 exp_at = a.get("expires_at")
                 last_ka = a.get("last_keepalive") or 0
+                quota = a.get("quota") if isinstance(a.get("quota"), dict) else {}
+                checked_at = quota.get("checked_at")
+                quota_due = (quota.get("found") is not True
+                             or not isinstance(checked_at, (int, float))
+                             or now - checked_at >= 6 * 3600)
 
                 needs_run = (
                     force
+                    or quota_due
                     or not last_ka
                     or ((now - last_ka) > 6 * 3600 and
                         (not exp_at or exp_at - now < 36 * 3600 or
@@ -3122,7 +3128,7 @@ async def run_keepalive_all(force: bool = False) -> dict:
                     continue
 
                 log.info("【自动保活】正在为账号 %s (%s) 执行静默续期与 VM 唤醒...", label, aid)
-                res = await asyncio.to_thread(_probe_account_sync, aid, False)
+                res = await asyncio.to_thread(_probe_account_sync, aid, force or quota_due)
                 results.append(res)
                 log.info("【自动保活】账号 %s 执行结果: ok=%s expires_at=%s", label, res.get("ok"), res.get("expires_at"))
                 await asyncio.sleep(0.5)
