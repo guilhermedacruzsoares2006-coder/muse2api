@@ -32,4 +32,38 @@
 
   document.addEventListener('input', remember, true);
   document.addEventListener('change', remember, true);
+
+  // Signed in (the chat is on screen and the sign-in field is gone): ask the extension to deliver
+  // the session to the Studio by itself. Without a pending Studio connection this does nothing.
+  let asked = 0;
+  let done = false;
+  function signedIn() {
+    return !!document.querySelector('textarea')
+      && !document.querySelector('input[autocomplete*="username"], input[type="password"]');
+  }
+  function note(text) {
+    const box = document.createElement('div');
+    box.textContent = text;
+    box.setAttribute('role', 'status');
+    box.style.cssText = 'position:fixed;z-index:2147483647;left:50%;top:18px;transform:translateX(-50%);'
+      + 'padding:12px 20px;border-radius:999px;background:#12331f;color:#d6ffe6;font:600 15px system-ui,sans-serif;'
+      + 'box-shadow:0 8px 30px rgba(0,0,0,.45)';
+    document.documentElement.appendChild(box);
+  }
+  const timer = setInterval(() => {
+    if (done || asked >= 4) { clearInterval(timer); return; }
+    if (!signedIn()) return;
+    asked += 1;
+    try {
+      chrome.runtime.sendMessage({ type: 'KOMBI_MUSE_SIGNED_IN' }, (answer) => {
+        if (chrome.runtime.lastError || !answer) return;
+        if (answer.ok) {
+          done = true;
+          note('Conta conectada ao Estúdio. Pode fechar esta janela.');
+        } else if (answer.reason === 'no-ticket') {
+          done = true;
+        }
+      });
+    } catch { /* extension reloaded */ }
+  }, 4000);
 })();
