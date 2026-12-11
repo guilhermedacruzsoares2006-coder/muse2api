@@ -2464,7 +2464,17 @@ def issue_account_relogin_ticket(aid: str, _=Depends(auth)):
             raise HTTPException(404, "账号不存在")
         if aid in ACCOUNT_POOL.busy_accounts:
             raise HTTPException(409, "账号正在使用，请稍后重试")
-    return _new_account_connect_ticket(aid)
+        proxy = copy.deepcopy(account.get("proxy"))
+    ticket = _new_account_connect_ticket(aid, proxy=proxy)
+    if not proxy:
+        return ticket
+    try:
+        _start_connect_proxy_relay(ticket["ticket"], proxy)
+    except OSError:
+        with CONNECT_TICKET_LOCK:
+            CONNECT_TICKETS.pop(ticket["ticket"], None)
+        raise HTTPException(503, "The isolated login proxy could not be started.") from None
+    return {**ticket, "proxy_url": "http://127.0.0.1:18611"}
 
 
 @app.post("/admin/accounts/connect-ticket")
