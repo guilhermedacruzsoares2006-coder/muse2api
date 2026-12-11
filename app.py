@@ -2521,7 +2521,10 @@ async def add_account_with_connect_ticket(req: AccountRequest,
                     CONNECT_TICKETS.pop(connect_ticket, None)
                     account = store.update_account(
                         account_id, cookies=req.cookies, ok=None, note="session updated",
-                        expiry_anchor=int(now), cookies_exp=req.expires)
+                        expiry_anchor=int(now), cookies_exp=req.expires,
+                        # A fresh sign-in may name the account (the e-mail typed on the Muse
+                        # sign-in page); an empty label keeps the name the account already had.
+                        label=req.label.strip() or None)
     if expired:
         _release_connect_proxy_relay(connect_ticket)
         raise HTTPException(401, "connection ticket is missing, expired, or already used")
