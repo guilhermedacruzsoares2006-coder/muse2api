@@ -1293,7 +1293,9 @@ class MuseEngine:
             time.sleep(0.6)
             self._scroll_bottom()
             atts = self.attachments()
-            if expect == "video" and not any(a.get("vSrc") for a in atts):
+            if expect == "video" and not any(
+                a.get("vSrc") and a["vSrc"] not in baseline_sources for a in atts
+            ):
                 # Muse now renders a completed MP4 as a poster-only card. The
                 # actual <video> is mounted only after opening its lightbox.
                 covers = [a for a in atts if "video" in (a.get("tid") or "").lower()
