@@ -33,6 +33,13 @@ jobs:
           tests/test_muse_video_delivery.py
           tests/test_startup_secret_safety.py
           tests/test_refusal_rotation.py
+          tests/test_factory_adaptation.py
+      - name: Run official standalone checks, one process each
+        run: |
+          for name in video_rolling_cooldown onetap_renewal video_status_bubble video_in_progress_and_failover delivery_and_claim_retry busy_retry video_hedge session_health keepalive_scheduling key_persistence; do
+            echo "== $name"
+            if grep -qE "^def test_|TestCase" "tests/test_$name.py"; then python -m pytest -q "tests/test_$name.py"; else python "tests/test_$name.py"; fi
+          done
       - name: Check managed account binding
         run: python tests/test_quota_account_binding.py engine.py
       - name: Check extension package

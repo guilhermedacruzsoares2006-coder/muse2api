@@ -130,7 +130,7 @@ for (const options of [{tab: false}, {cookies: [cookie('')]}]) {
   assert.equal(f.calls.uploads[0].request.headers['X-Connect-Ticket'], 'one-time-ticket');
   assert.equal(f.calls.uploads[0].request.headers.Authorization, undefined, 'the permanent key must not be sent');
   assert.equal(f.calls.permissionRequests.length, 0, 'loopback hosts are pre-authorized by the minimal manifest scope');
-  assert.deepEqual(f.calls.removed, ['muse2api_pending_connect']);
+  assert.ok(f.calls.removed.flat().includes('muse2api_pending_connect'));
   assert.equal(f.calls.saved[0].muse2api_ext_cfg.key, '', 'ticket import must clear any previously stored permanent key');
   await f.run('run()');
   assert.equal(f.calls.uploads.filter(call => call.url.endsWith('/accounts/connect-ticket')).length, 1,
@@ -142,7 +142,7 @@ for (const options of [{tab: false}, {cookies: [cookie('')]}]) {
   await f.ready();
   await f.run('run()');
   assert.equal(f.calls.uploads.length, 0, 'expired tickets must never be sent');
-  assert.deepEqual(f.calls.removed, ['muse2api_pending_connect']);
+  assert.ok(f.calls.removed.flat().includes('muse2api_pending_connect'));
   assert.match(f.element('log').textContent, /Conexão temporária expirada/);
   assert.doesNotMatch(f.element('log').textContent, /API Key/);
   checks++;
@@ -158,7 +158,7 @@ for (const change of [
   assert.equal(f.calls.reads.length, 0, 'revalidate a one-time ticket after permission UI returns');
   assert.equal(f.calls.uploads.length, 0, 'never upload cookies with a changed or expired ticket');
   assert.match(f.element('log').textContent, change.message);
-  if (change.expires_at <= Date.now()) assert.deepEqual(f.calls.removed, ['muse2api_pending_connect']);
+  if (change.expires_at <= Date.now()) assert.ok(f.calls.removed.flat().includes('muse2api_pending_connect'));
   checks++;
 }
 for (const change of [
@@ -172,7 +172,7 @@ for (const change of [
   assert.equal(f.calls.reads.length, 1, 'cookies may be read only after the destination is authorized');
   assert.equal(f.calls.uploads.length, 0, 'revalidate the one-time ticket immediately before upload');
   assert.match(f.element('log').textContent, change.message);
-  if (change.expires_at <= Date.now()) assert.deepEqual(f.calls.removed, ['muse2api_pending_connect']);
+  if (change.expires_at <= Date.now()) assert.ok(f.calls.removed.flat().includes('muse2api_pending_connect'));
   checks++;
 }
 {

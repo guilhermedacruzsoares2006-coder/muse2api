@@ -294,6 +294,17 @@ async function grabCookies() {
   return { cookies: out, expires: exp, windowKind };
 }
 
+// The e-mail or phone typed on the Muse sign-in page (see login-hint.js) names the account
+// when no label was given. Only a recent value counts, so an older sign-in never names another account.
+async function typedLoginHint() {
+  try {
+    const hint = (await chrome.storage.local.get('muse2api_login_hint')).muse2api_login_hint;
+    if (hint && typeof hint.value === 'string' && hint.value.length <= 80
+        && Number.isFinite(hint.at) && Date.now() - hint.at < 60 * 60 * 1000) return hint.value.trim();
+  } catch { /* storage unavailable */ }
+  return '';
+}
+
 async function run() {
   let pending = pendingConnect;
   if (pending && (!Number.isFinite(pending.expires_at) || pending.expires_at <= Date.now())) {
@@ -303,7 +314,7 @@ async function run() {
   }
   const base = normBase(pending?.base || $('base').value);
   const key = $('key').value.trim();
-  const label = $('label').value.trim();
+  let label = $('label').value.trim();
 
   if (!base) return log(t('请先填服务地址'), 'bad');
   if (!pending && !key) return log(t('请先填 API Key'), 'bad');
@@ -315,6 +326,7 @@ async function run() {
     // Call permissions.request synchronously from the button click, before
     // any storage/API await can consume Chrome's transient user activation.
     await allowDestination(base);
+    if (!label) label = await typedLoginHint();  // after the permission request: it needs the click's activation
     const saved = await chrome.storage.local.get('muse2api_pending_connect');
     const currentPending = saved.muse2api_pending_connect;
     if (pending && (!Number.isFinite(currentPending?.expires_at) || currentPending.expires_at <= Date.now())) {
@@ -388,6 +400,7 @@ async function run() {
     }
 
     const a = (data.added && data.added[0]) || {};
+    try { await chrome.storage.local.remove('muse2api_login_hint'); } catch { /* storage unavailable */ }
     if (pending) {
       const onboarding = (await chrome.storage.local.get('muse2api_onboarding_connection_id'))
         .muse2api_onboarding_connection_id;

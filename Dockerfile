@@ -33,7 +33,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # 复制代码与必要目录
-COPY admin.html app.py cdp.py config.py engine.py store.py proxy.py generation_timing.py thumbnails.py version.json ./
+COPY admin.html app.py cdp.py config.py engine.py store.py proxy.py generation_timing.py managed_prompts.py thumbnails.py version.json ./
 COPY deploy/ ./deploy/
 COPY extension/ ./extension/
 COPY tools/ ./tools/
@@ -41,6 +41,7 @@ COPY tools/ ./tools/
 # 创建持久化数据目录
 RUN mkdir -p /app/data/media /app/data/downloads /root/muse2api-profiles
 
+ENV MUSE2API_DOCKER=1 MUSE2API_MANAGED_DEPLOYMENT=1
 VOLUME ["/app/data"]
 
 EXPOSE 18610
