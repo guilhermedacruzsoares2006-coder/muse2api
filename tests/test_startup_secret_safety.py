@@ -26,12 +26,14 @@ def test_generated_initial_key_is_not_logged():
             return []
 
     original_cfg, original_store = app.CFG, app.store
-    app.CFG = SimpleNamespace(api_key="")
+    app.CFG = SimpleNamespace(api_key="", base_dir="test-only")
     app.store = FakeStore()
     secret = "m2a_known-test-only-secret"
     try:
         with patch.object(secrets, "token_hex", return_value="known-test-only-secret"), \
              patch.object(app, "_seed_overload_from_tasks", return_value=False), \
+             patch.object(app, "API_KEY_FROM_ENV", False), \
+             patch.object(app, "_data_key_file", return_value=None), \
              patch.object(app, "_persist_env") as persist, \
              patch.object(app, "_keepalive_loop", new=lambda: _noop()), \
              patch.object(app.asyncio, "create_task", side_effect=lambda coroutine: coroutine.close()), \

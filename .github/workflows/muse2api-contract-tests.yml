@@ -33,6 +33,8 @@ jobs:
           tests/test_muse_video_delivery.py
           tests/test_startup_secret_safety.py
           tests/test_refusal_rotation.py
+          tests/test_factory_adaptation.py
+          tests/test_video_rolling_cooldown.py
       - name: Check managed account binding
         run: python tests/test_quota_account_binding.py engine.py
       - name: Check extension package
