@@ -2818,14 +2818,21 @@ class MuseEngine:
     _COMPOSER_ROOTS_JS = """
         function __composerRoots(){
             var ov = document.querySelector('[data-testid="hatch-composer-placeholder-overlay"]');
-            var legacy = ov ? (ov.closest('form') || ov.parentElement.parentElement.parentElement) : null;
+            var legacy = ov ? ov.closest('form') : null;
             if (legacy) return [legacy];
             var ta = document.querySelector('textarea');
-            if (!ta) return [];
-            var form = ta.closest('form');
+            var form = ta ? ta.closest('form') : null;
             if (form) return [form];
-            var out = [], el = ta.parentElement;
-            for (var i = 0; i < 4 && el && el !== document.body; i++) { out.push(el); el = el.parentElement; }
+            // 2027-01: the overlay is back without a <form>, and the attachment buttons sit one
+            // level above the old fixed "three parents up". Climb from the overlay and the textarea.
+            var out = [];
+            [ta, ov].forEach(function(start){
+                var el = start ? start.parentElement : null;
+                for (var i = 0; i < 5 && el && el !== document.body; i++) {
+                    if (out.indexOf(el) < 0) out.push(el);
+                    el = el.parentElement;
+                }
+            });
             return out;
         }
     """
@@ -2837,7 +2844,9 @@ class MuseEngine:
             var hit = inputs.find(function(x){ return r.contains(x); });
             if (hit) return hit;
         }
-        return null;
+        var bubble = '[class*=chat-user-bubble], [class*="group/msg"], [class*=hatch-chat-groupable-bubble]';
+        var free = inputs.filter(function(x){ return !x.closest(bubble); });
+        return roots.length && free.length === 1 ? free[0] : null;
     })()"""
 
     _ATTACHED_COUNT_JS = "(function(){" + _COMPOSER_ROOTS_JS + """

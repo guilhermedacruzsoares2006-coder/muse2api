@@ -59,11 +59,15 @@ with tempfile.TemporaryDirectory(prefix="muse-upload-check-", dir=Path.home()) a
         assert page, "fixture Chromium did not start"
         page.send("Page.enable")
         page.send("Runtime.enable")
-        def fixture(legacy=False, history_only=False):
+        def fixture(legacy=False, history_only=False, overlay=False):
             history = '<div class="chat-user-bubble"><button aria-label="Remove attachment"></button><input type="file"><img src="old.png"></div>'
             buttons = "" if history_only else '<button aria-label="Remove attachment"></button>' * 2
             if legacy:
                 composer = '<form>' + buttons + '<div><textarea></textarea><input type="file" multiple><div data-testid="hatch-composer-placeholder-overlay"></div></div></form>'
+            elif overlay:  # muse.ai as measured on 2027-01-02: overlay without <form>, buttons four levels up
+                composer = ('<section><div class="card">' + buttons + '<div class="row"><textarea></textarea>'
+                            '<input id="uploader" type="file" multiple><div class="contents"><div><span '
+                            'data-testid="hatch-composer-placeholder-overlay"></span></div></div></div></div></section>')
             else:
                 composer = '<section>' + buttons + '<div><textarea></textarea><input id="uploader" type="file" multiple></div></section>'
             html = '<main>' + history + composer + '</main>'
@@ -72,11 +76,17 @@ with tempfile.TemporaryDirectory(prefix="muse-upload-check-", dir=Path.home()) a
         observed = page.js(count_script)
         print(json.dumps({"case": "new_no_overlay_no_form", "count": observed}), flush=True)
         assert observed == 2, "new composer attachments not recognized"
+        fixture(overlay=True)
+        observed = page.js(count_script)
+        print(json.dumps({"case": "overlay_no_form", "count": observed}), flush=True)
+        assert observed == 2, "overlay composer attachments not recognized"
         if not args.probe_only:
             fixture(legacy=True)
             assert page.js(count_script) == 2
             fixture(history_only=True)
             assert page.js(count_script) == 0, "history attachments counted as new uploads"
+            fixture(history_only=True, overlay=True)
+            assert page.js(count_script) == 0, "history attachments counted as new uploads (overlay)"
             fixture()
             engine = Engine(SimpleNamespace(profile_dir=home))
             engine.page = page
